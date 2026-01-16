@@ -198,18 +198,22 @@ def call_doubao_stream(
     system: str,
     user: str,
     interrupted: Optional[list] = None,
+    history: Optional[List[dict]] = None,
 ) -> str:
     """Call Doubao API with streaming output. Returns full response."""
     base = api_base.rstrip("/")
     path = api_path if api_path.startswith("/") else f"/{api_path}"
     url = f"{base}{path}"
 
+    # Build messages array: system message, then history, then current user message
+    messages = [{"role": "system", "content": system}]
+    if history:
+        messages.extend(history)
+    messages.append({"role": "user", "content": user})
+
     payload = {
         "model": model,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
+        "messages": messages,
         "thinking": {"type": "disabled"},
         "temperature": 0.2,
         "stream": True,
@@ -369,8 +373,11 @@ def main() -> int:
     )
 
     interrupted = [False]  # Use list to allow modification in nested function
+    conversation_history: List[dict] = []  # Store conversation history
+    MAX_ROUNDS = 50  # Maximum number of conversation rounds to keep
 
     def handle_question(question: str) -> None:
+        nonlocal conversation_history
         interrupted[0] = False  # Reset interrupt flag
         try:
             snippets = extract_snippets(
@@ -384,7 +391,9 @@ def main() -> int:
             )
             context = build_context(snippets, args.max_context_chars)
             user_prompt = build_user_prompt(question, context)
-            call_doubao_stream(
+            
+            # Call API with history
+            response = call_doubao_stream(
                 api_base,
                 api_key,
                 model,
@@ -392,7 +401,18 @@ def main() -> int:
                 system_prompt,
                 user_prompt,
                 interrupted,
+                conversation_history,
             )
+            
+            # Add user message and assistant response to history
+            if response:  # Only add if we got a response
+                conversation_history.append({"role": "user", "content": user_prompt})
+                conversation_history.append({"role": "assistant", "content": response})
+                
+                # Limit history to MAX_ROUNDS (each round = 1 user + 1 assistant message)
+                # Keep the most recent MAX_ROUNDS * 2 messages
+                if len(conversation_history) > MAX_ROUNDS * 2:
+                    conversation_history = conversation_history[-MAX_ROUNDS * 2:]
         except KeyboardInterrupt:
             # Re-raise to allow main loop to handle it
             raise
