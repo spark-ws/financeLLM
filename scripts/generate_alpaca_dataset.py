@@ -6,10 +6,14 @@ import json
 import os
 import re
 import sys
-import urllib.request
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple
 from collections import defaultdict
+import requests
+import dotenv
+
+current_dir = os.path.dirname(os.path.abspath(__file__))
+dotenv.load_dotenv(os.path.join(current_dir, ".env"))
 
 
 # Reuse constants from chatcode.py
@@ -341,25 +345,21 @@ def call_doubao(api_base: str, api_key: str, model: str, api_path: str, system: 
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
+        "thinking": {"type": "disabled"},
         "temperature": 0.7,
     }
 
-    req = urllib.request.Request(
-        url=url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-        method="POST",
-    )
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}",
+    }
 
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            body = resp.read().decode("utf-8")
-        data = json.loads(body)
+        response = requests.post(url, json=payload, headers=headers, timeout=120)
+        response.raise_for_status()
+        data = response.json()
         return data["choices"][0]["message"]["content"].strip()
-    except (KeyError, IndexError, TypeError, urllib.error.URLError) as e:
+    except (KeyError, IndexError, TypeError, requests.exceptions.RequestException) as e:
         print(f"API error: {e}", file=sys.stderr)
         return ""
 
