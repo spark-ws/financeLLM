@@ -25,7 +25,6 @@ finance/
 │   ├── vllm_request.py        # Test vLLM server
 │   └── README.md              # Fine-tuning guide
 ├── requirements.txt     # Python dependencies
-├── seed_18.sh          # Doubao API test script
 └── README.md           # This file
 ```
 
