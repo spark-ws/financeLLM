@@ -308,15 +308,18 @@ def analyze_code_directory(root: str, exts: Set[str], min_complexity: int = 0) -
     
     print(f"Analyzing {len(files)} files...", file=sys.stderr)
     
-    for file_path in files:
+    for file_idx, file_path in enumerate(files, 1):
+        rel_path = os.path.relpath(file_path, root)
+        print(f"  [{file_idx}/{len(files)}] Processing: {rel_path}", file=sys.stderr, end="", flush=True)
+        
         try:
             with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
                 content = f.read()
-        except (OSError, UnicodeError):
+        except (OSError, UnicodeError) as e:
+            print(f" ✗ Error reading file: {e}", file=sys.stderr)
             continue
         
         language = detect_language(file_path)
-        rel_path = os.path.relpath(file_path, root)
         
         if language == "python":
             snippets = extract_python_functions(file_path, content)
@@ -324,12 +327,16 @@ def analyze_code_directory(root: str, exts: Set[str], min_complexity: int = 0) -
             snippets = extract_simple_functions(file_path, content, language)
         
         # Filter by complexity and update paths
+        file_snippets = 0
         for snippet in snippets:
             snippet.path = rel_path
             if snippet.complexity >= min_complexity:
                 all_snippets.append(snippet)
+                file_snippets += 1
+        
+        print(f" ✓ Found {file_snippets} snippet(s)", file=sys.stderr)
     
-    print(f"Extracted {len(all_snippets)} code snippets", file=sys.stderr)
+    print(f"\nExtracted {len(all_snippets)} code snippets total", file=sys.stderr)
     return all_snippets
 
 
@@ -358,9 +365,28 @@ def call_doubao(api_base: str, api_key: str, model: str, api_path: str, system: 
         response = requests.post(url, json=payload, headers=headers, timeout=120)
         response.raise_for_status()
         data = response.json()
-        return data["choices"][0]["message"]["content"].strip()
-    except (KeyError, IndexError, TypeError, requests.exceptions.RequestException) as e:
-        print(f"API error: {e}", file=sys.stderr)
+        
+        # Extract content from response
+        if "choices" in data and len(data["choices"]) > 0:
+            if "message" in data["choices"][0]:
+                return data["choices"][0]["message"]["content"].strip()
+            elif "delta" in data["choices"][0]:
+                # Handle streaming response format
+                return data["choices"][0]["delta"].get("content", "").strip()
+        
+        print(f"  ⚠ Warning: Unexpected response format", file=sys.stderr)
+        return ""
+    except requests.exceptions.Timeout:
+        print(f"  ✗ Timeout after 120s", file=sys.stderr)
+        return ""
+    except requests.exceptions.HTTPError as e:
+        print(f"  ✗ HTTP {e.response.status_code}: {e.response.text[:200]}", file=sys.stderr)
+        return ""
+    except (KeyError, IndexError, TypeError) as e:
+        print(f"  ✗ Parse error: {e}", file=sys.stderr)
+        return ""
+    except requests.exceptions.RequestException as e:
+        print(f"  ✗ Request error: {e}", file=sys.stderr)
         return ""
 
 
@@ -442,38 +468,68 @@ def generate_alpaca_examples(
     alpaca_examples = []
     total = len(snippets) * len(task_types)
     processed = 0
+    failed = 0
     
     print(f"Generating {total} examples...", file=sys.stderr)
+    print(f"Processing {len(snippets)} code snippets with {len(task_types)} task types each", file=sys.stderr)
+    print("-" * 80, file=sys.stderr)
     
-    for snippet in snippets:
+    for snippet_idx, snippet in enumerate(snippets, 1):
         for task_type in task_types:
-            if task_type == "explanation":
-                instruction, input_text, prompt = generate_explanation_task(snippet)
-            elif task_type == "generation":
-                instruction, input_text, prompt = generate_generation_task(snippet, snippets)
-            elif task_type == "refactoring":
-                instruction, input_text, prompt = generate_refactoring_task(snippet)
-            else:
-                continue
+            processed += 1
+            current_num = processed
             
-            system_prompt = "You are a code analysis assistant. Generate high-quality responses for code-related tasks."
-            output = call_doubao(api_base, api_key, model, api_path, system_prompt, prompt)
+            # Show current progress
+            func_name = snippet.function_name or snippet.class_name or "unknown"
+            print(f"\n[{current_num}/{total}] Processing: {snippet.path}:{snippet.start_line} ({func_name}) - {task_type}", file=sys.stderr)
             
-            if output and len(output.strip()) > 10:  # Basic quality check
-                example = {
-                    "instruction": instruction,
-                    "input": input_text,
-                    "output": output,
-                }
-                alpaca_examples.append(example)
-                processed += 1
+            try:
+                if task_type == "explanation":
+                    instruction, input_text, prompt = generate_explanation_task(snippet)
+                elif task_type == "generation":
+                    instruction, input_text, prompt = generate_generation_task(snippet, snippets)
+                elif task_type == "refactoring":
+                    instruction, input_text, prompt = generate_refactoring_task(snippet)
+                else:
+                    continue
                 
-                if processed % 10 == 0:
-                    print(f"Generated {processed}/{total} examples...", file=sys.stderr)
+                print(f"  → Calling API...", file=sys.stderr, end="", flush=True)
+                system_prompt = "You are a code analysis assistant. Generate high-quality responses for code-related tasks."
+                output = call_doubao(api_base, api_key, model, api_path, system_prompt, prompt)
+                
+                if output and len(output.strip()) > 10:  # Basic quality check
+                    example = {
+                        "instruction": instruction,
+                        "input": input_text,
+                        "output": output,
+                    }
+                    alpaca_examples.append(example)
+                    
+                    # Show preview of generated data
+                    output_preview = output[:150].replace("\n", " ") + ("..." if len(output) > 150 else "")
+                    print(f" ✓ Success ({len(output)} chars)", file=sys.stderr)
+                    print(f"  Preview: {output_preview}", file=sys.stderr)
+                else:
+                    failed += 1
+                    print(f" ✗ Failed: Empty or too short response", file=sys.stderr)
+                    
+            except Exception as e:
+                failed += 1
+                print(f" ✗ Error: {e}", file=sys.stderr)
+            
+            # Show summary every 10 examples
+            if current_num % 10 == 0:
+                success_rate = ((current_num - failed) / current_num * 100) if current_num > 0 else 0
+                print(f"\n--- Progress: {current_num}/{total} ({current_num/total*100:.1f}%) | "
+                      f"Success: {current_num - failed} | Failed: {failed} | Success rate: {success_rate:.1f}% ---", 
+                      file=sys.stderr)
             
             # Small delay to avoid rate limiting
             import time
             time.sleep(0.5)
+    
+    print("\n" + "=" * 80, file=sys.stderr)
+    print(f"Generation complete: {len(alpaca_examples)} successful, {failed} failed out of {total} total", file=sys.stderr)
     
     return alpaca_examples
 
